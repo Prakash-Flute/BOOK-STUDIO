@@ -1,0 +1,13 @@
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
+BOOK_STUDIO/
+BOOK-STUDIO/
+.env
+.env.*
+!.env.example
+.config/
+secrets/
+*.pem
+*.key

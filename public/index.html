@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#eee9df">
+<meta name="description" content="BOOK STUDIO — a private manuscript writing and publishing workspace.">
+<title>BOOK STUDIO — Writing & Publishing</title><link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="app" class="app-shell">
+  <header class="topbar">
+    <button class="brand" id="homeBtn" aria-label="Book library"><span class="brand-icon">▤</span><span><b>BOOK STUDIO</b><small>WRITING · EDITING · PUBLISHING</small></span></button>
+    <div class="topbar-center hidden" id="bookHeading"><span class="crumb">MY BOOKS</span><span class="crumb-sep">/</span><strong id="bookTitleTop">Untitled book</strong></div>
+    <div class="top-actions"><span id="saveState" class="save-state"><i></i><span>All changes saved</span></span><button class="button ghost" id="themeBtn" title="Switch theme">◐</button><button class="button ghost drive-settings-button" id="driveSettingsBtn" title="Google Drive settings">Drive</button><button class="button primary" id="exportBtn" disabled>Export book <span>⌄</span></button><button class="icon-button" id="moreBtn" aria-label="More actions">⋮</button></div>
+  </header>
+
+  <main id="libraryView" class="library-view">
+    <section class="library-hero">
+      <div class="hero-copy"><div class="eyebrow">YOUR PRIVATE WRITING DESK</div><h1>Make room<br><em>for the whole story.</em></h1><p>Write, shape and preview books in one calm workspace. Your manuscripts and media stay on this device.</p></div>
+      <form id="createBookForm" class="create-card"><div class="eyebrow">START A NEW MANUSCRIPT</div><label for="newBookTitle">Book title</label><input id="newBookTitle" maxlength="120" placeholder="The name of your book" required><label for="newBookAuthor">Author <span>Optional</span></label><input id="newBookAuthor" maxlength="160" placeholder="Author name"><button class="button primary full" type="submit">Create book <span>↗</span></button><small>Your first chapter will be ready to write.</small></form>
+    </section>
+    <section class="library-section"><div class="section-heading"><div><div class="eyebrow">YOUR COLLECTION</div><h2>My books <span id="bookCount" class="count-pill">0</span></h2></div><button id="refreshBooks" class="button ghost">Refresh ↻</button></div><div id="bookGrid" class="book-grid"><div class="empty-library">Loading your library…</div></div></section>
+    <footer class="library-footer"><span>BOOK STUDIO · LOCAL FIRST</span><span id="storageInfo">Checking local storage…</span><button id="aboutBtn" class="text-button">About this studio</button></footer>
+  </main>
+
+  <main id="workspaceView" class="workspace-view hidden">
+    <div class="workspace-toolbar">
+      <div class="book-breadcrumb"><button id="toggleSidebar" class="square-button chapter-sidebar-toggle" title="Show contents">☰</button><button id="backLibrary" class="text-button">← My books</button><span>/</span><strong id="bookTitleCrumb">Untitled book</strong></div>
+      <div class="toolbar-actions"><span id="wordSummary">0 words</span><button id="bookSettingsBtn" class="button ghost">Book settings</button><button id="saveBookBtn" class="button primary">Save book</button></div>
+    </div>
+    <div class="workspace-grid" id="workspaceGrid">
+      <button id="sidebarBackdrop" class="sidebar-backdrop" aria-label="Close contents"></button><aside class="chapter-sidebar" id="chapterSidebar">
+        <div class="sidebar-heading"><div><div class="eyebrow">MANUSCRIPT</div><h2>Contents</h2></div><button id="addChapterBtn" class="square-button" title="Add chapter">＋</button></div>
+        <div class="book-progress"><div class="progress-label"><span>Writing progress</span><strong id="progressWords">0 words</strong></div><div class="progress-track"><i id="progressFill"></i></div></div>
+        <div class="chapter-group-label">FRONT MATTER</div><div id="frontList" class="chapter-list"></div>
+        <div class="chapter-group-label">CHAPTERS</div><div id="chapterList" class="chapter-list"></div>
+        <div class="chapter-group-label">BACK MATTER</div><div id="backList" class="chapter-list"></div>
+        <div class="sidebar-bottom"><button id="notesBtn" class="sidebar-link">▧ <span>Research notes</span></button><button id="addFrontBtn" class="sidebar-link">＋ <span>Add front matter</span></button><button id="addBackBtn" class="sidebar-link">＋ <span>Add back matter</span></button></div>
+      </aside>
+
+      <section class="editor-column">
+        <div class="editor-topline"><div class="view-tabs" role="tablist"><button class="active" data-view="editor">Editor</button><button data-view="split">Split</button><button data-view="preview">Preview</button></div><div class="chapter-navigation"><button id="prevChapter" class="square-button" title="Previous chapter">‹</button><span id="chapterPosition">Chapter 1</span><button id="nextChapter" class="square-button" title="Next chapter">›</button></div></div>
+        <div class="chapter-title-row"><input id="chapterTitle" class="chapter-title-input" aria-label="Chapter title" value="Chapter 1"><span id="chapterWordCount" class="chapter-word-count">0 words</span></div>
+        <div class="editor-toolbar" role="toolbar" aria-label="Writing tools">
+          <select id="blockFormat" aria-label="Paragraph format"><option value="P">Normal</option><option value="H1">Title</option><option value="H2">Heading</option><option value="H3">Subheading</option><option value="BLOCKQUOTE">Quote</option><option value="PRE">Code</option></select>
+          <i class="tool-divider"></i><button data-cmd="bold" title="Bold"><b>B</b></button><button data-cmd="italic" title="Italic"><i>I</i></button><button data-cmd="underline" title="Underline"><u>U</u></button><button data-cmd="strikeThrough" title="Strikethrough">S̶</button>
+          <i class="tool-divider"></i><button data-cmd="justifyLeft" title="Align left">☰</button><button data-cmd="justifyCenter" title="Align centre">≡</button><button data-cmd="justifyRight" title="Align right">☷</button><button data-cmd="justifyFull" title="Justify">▤</button>
+          <i class="tool-divider"></i><button data-cmd="insertUnorderedList" title="Bulleted list">• List</button><button data-cmd="insertOrderedList" title="Numbered list">1. List</button><button id="linkBtn" title="Insert link">↗</button><button id="tableBtn" title="Insert table">▦</button>
+          <i class="tool-divider"></i><button id="textColorBtn" title="Text colour">A</button><button id="highlightBtn" title="Highlight">▨</button><button id="undoBtn" title="Undo">↶</button><button id="redoBtn" title="Redo">↷</button>
+          <i class="tool-divider"></i><button id="insertImageBtn" title="Insert image">▧ Image</button><button id="insertVideoBtn" title="Insert video">▷ Video</button><button id="insertPageBreakBtn" title="Insert page break">↵ Page</button><button id="findBtn" title="Find and replace">⌕ Find</button>
+          <input id="imageFileInput" type="file" accept="image/*" hidden><input id="videoFileInput" type="file" accept="video/*,.mkv,.avi,.mov,.3gp" hidden>
+        </div>
+        <div id="findPanel" class="find-panel hidden"><input id="findInput" placeholder="Find in this chapter"><span id="findCount">0 matches</span><label class="find-lines-toggle"><input id="findLinesToggle" type="checkbox"> Matching lines</label><button id="unlockReplaceBtn" class="button ghost">Replace all ▾</button><input id="replaceInput" class="hidden" placeholder="Replace with"><button id="replaceAllBtn" class="button ghost hidden">Replace</button><button id="closeFindBtn" class="icon-button">×</button></div><div id="findSuggestions" class="find-suggestions hidden"></div>
+        <div class="editor-scroll"><article id="editor" class="rich-editor" contenteditable="true" spellcheck="true" aria-label="Chapter manuscript" data-placeholder="Begin your chapter here. Let the first sentence find its place…"></article></div>
+        <div class="editor-footer"><span id="editorStatus">Draft ready</span><span><b id="editorWords">0</b> words · <b id="editorChars">0</b> characters</span></div>
+      </section>
+
+      <aside id="previewColumn" class="preview-column">
+        <div class="preview-heading"><div><div class="eyebrow">LIVE PAGINATION</div><h2>Book preview</h2></div><div class="preview-controls"><label class="preview-share-control" id="previewShareControl"><span>Preview <b id="previewShareValue">60%</b></span><input id="previewShareRange" type="range" min="30" max="80" step="5" value="60" aria-label="Preview size percentage"></label><button id="previewPrevPage" class="square-button page-nav-button" title="Previous page" aria-label="Previous page">‹</button><span id="pageCount" aria-live="polite">Page 1 of 1</span><button id="previewNextPage" class="square-button page-nav-button" title="Next page" aria-label="Next page">›</button><button id="previewBack" class="button ghost preview-back">← Editor</button><button id="printBtn" class="button ghost">Print / PDF</button><button id="expandPreviewBtn" class="square-button" title="Expand preview">⛶</button></div></div>
+        <div class="preview-viewport"><div id="previewPages" class="preview-pages"></div></div>
+        <div class="preview-footer"><span id="previewFormatLabel">A5 · Georgia · Justified</span><span>Preview updates as you write</span></div>
+      </aside>
+    </div>
+  </main>
+</div>
+
+<div id="modalLayer" class="modal-layer hidden" role="dialog" aria-modal="true"><div class="modal-card"><div class="modal-header"><div><div class="eyebrow" id="modalEyebrow">BOOK STUDIO</div><h2 id="modalTitle">Book settings</h2></div><button id="modalClose" class="icon-button">×</button></div><div id="modalBody" class="modal-body"></div><div id="modalActions" class="modal-actions"></div></div></div>
+<div id="mediaInspector" class="media-inspector hidden"><div class="inspector-head"><strong id="inspectorTitle">Media settings</strong><button id="inspectorClose" class="icon-button">×</button></div><div id="inspectorBody"></div></div>
+<div id="toast" class="toast" role="status"></div>
+<script src="/app.js" defer></script>
+</body></html>
