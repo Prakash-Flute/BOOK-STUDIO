@@ -1,6 +1,6 @@
 {
   "name": "book-studio-local",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "private": true,
   "description": "Local-first book writing and publishing server for Termux",
   "main": "server.js",

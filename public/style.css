@@ -198,3 +198,11 @@ body.dark{--bg:#22241f;--surface:#2b2e28;--surface-2:#34372f;--paper:#30332d;--t
  .app-shell.mobile-layout #previewPages>.book-page[aria-hidden="false"],.app-shell.mobile-layout #previewPages>.book-cover-preview-page[aria-hidden="false"]{max-width:90%!important;max-height:90%!important}
  .preview-controls .page-nav-button{width:34px!important;height:34px!important;flex-basis:34px!important;font-size:22px!important}
 }
+
+/* v1.0.9: cloud book library */
+.drive-library-heading{margin-top:40px;padding-top:26px;border-top:1px solid var(--line)}
+.drive-book-card{border-style:solid}
+.drive-cover-sheet{background:#e9eee8!important;border:1px solid #b6c3b5}
+.drive-open-button{font-size:10px;padding:7px 9px;white-space:nowrap}
+.drive-empty{font-size:14px;line-height:1.6}
+@media(max-width:650px){.drive-library-heading{margin-top:28px}.drive-open-button{font-size:9px;padding:7px 8px}}

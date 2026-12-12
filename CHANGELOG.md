@@ -65,3 +65,11 @@
 - The launcher checks GitHub for fast-forward updates and starts the installed local clone, continuing with the installed copy if an update fetch fails.
 - Kept application source under `~/BOOK-STUDIO`, private GitHub configuration under `~/.config/book-studio/`, and book data under `/storage/emulated/0/BOOK_STUDIO/` to prevent code/data collisions.
 - The existing `LAA-8DESIGNER/script-manager` repository is not modified.
+
+## 1.0.9 — Google Drive book restore
+
+- Browse folders stored under `Google Drive/BOOK STUDIO` after granting full Drive access.
+- Import existing Word sections and embedded images into the local book editor.
+- Remember Drive folder and DOCX file IDs so Save Book updates the same remote files and folder.
+- Sync removes only previously imported section DOCX files that were deleted from the local book.
+- Require reconnect after the previous limited `drive.file` OAuth grant.

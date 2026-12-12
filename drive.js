@@ -10,7 +10,10 @@ const crypto = require('crypto');
 
 const CONFIG_DIR = path.resolve(process.env.BOOK_STUDIO_CONFIG_HOME || path.join(os.homedir(), '.config', 'book-studio'));
 const CONFIG_FILE = path.join(CONFIG_DIR, 'google-drive.json');
-const OAUTH_SCOPES = ['openid', 'email', 'https://www.googleapis.com/auth/drive.file'];
+// Full Drive scope is required to discover and edit older files that were not
+// originally created by BOOK STUDIO. Existing drive.file grants must reconnect.
+const FULL_DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive';
+const OAUTH_SCOPES = ['openid', 'email', FULL_DRIVE_SCOPE];
 const pendingStates = new Map();
 
 function safeEqual(a, b) {
@@ -35,6 +38,8 @@ async function publicSettings() {
   return {
     configured: !!(c.clientId && c.clientSecret && c.redirectUri),
     connected: !!(c.refreshToken || (c.accessToken && Number(c.expiresAt) > Date.now())),
+    fullDriveAccess: String(c.scopes || '').split(/\s+/).includes(FULL_DRIVE_SCOPE),
+    needsReconnect: !!(c.refreshToken || (c.accessToken && Number(c.expiresAt) > Date.now())) && !String(c.scopes || '').split(/\s+/).includes(FULL_DRIVE_SCOPE),
     clientId: c.clientId || '',
     redirectUri: c.redirectUri || '',
     hasClientSecret: !!c.clientSecret,
@@ -173,6 +178,71 @@ async function listChildren(parentId, name, mimeType) {
   const data = await response.json();
   return data.files || [];
 }
+async function listAllChildren(parentId, mimeType) {
+  const files = [];
+  let pageToken = '';
+  do {
+    const url = new URL('https://www.googleapis.com/drive/v3/files');
+    const clauses = [`'${escapeDriveQuery(parentId)}' in parents`, 'trashed=false'];
+    if (mimeType) clauses.push(`mimeType='${escapeDriveQuery(mimeType)}'`);
+    url.searchParams.set('q', clauses.join(' and '));
+    url.searchParams.set('pageSize', '1000');
+    url.searchParams.set('orderBy', 'name');
+    url.searchParams.set('fields', 'nextPageToken,files(id,name,mimeType,webViewLink,modifiedTime,size,parents,md5Checksum)');
+    url.searchParams.set('supportsAllDrives', 'true');
+    url.searchParams.set('includeItemsFromAllDrives', 'true');
+    if (pageToken) url.searchParams.set('pageToken', pageToken);
+    const response = await driveFetch(url.toString());
+    const data = await response.json();
+    files.push(...(data.files || []));
+    pageToken = data.nextPageToken || '';
+  } while (pageToken);
+  return files;
+}
+async function findBookStudioRoot() {
+  const matches = await listChildren('root', 'BOOK STUDIO', 'application/vnd.google-apps.folder');
+  return matches[0] || null;
+}
+async function listBookFolders() {
+  const root = await findBookStudioRoot();
+  if (!root) return { rootFolder: null, books: [] };
+  const folders = await listAllChildren(root.id, 'application/vnd.google-apps.folder');
+  const books = [];
+  for (const folder of folders) {
+    const files = await listAllChildren(folder.id);
+    const docxFiles = files.filter(f => f.mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || /\.docx$/i.test(f.name || ''));
+    books.push({
+      id: folder.id,
+      name: folder.name,
+      modifiedTime: folder.modifiedTime || '',
+      webViewLink: folder.webViewLink || '',
+      fileCount: files.length,
+      docxCount: docxFiles.length,
+      files: docxFiles.map(f => ({ id: f.id, name: f.name, mimeType: f.mimeType, modifiedTime: f.modifiedTime || '', size: Number(f.size) || 0, webViewLink: f.webViewLink || '' }))
+    });
+  }
+  books.sort((a, b) => String(b.modifiedTime).localeCompare(String(a.modifiedTime)));
+  return { rootFolder: { id: root.id, name: root.name }, books };
+}
+async function getBookFolder(folderId) {
+  const root = await findBookStudioRoot();
+  if (!root) throw Object.assign(new Error('The BOOK STUDIO folder was not found in Google Drive.'), { statusCode: 404 });
+  const folders = await listAllChildren(root.id, 'application/vnd.google-apps.folder');
+  const folder = folders.find(item => item.id === folderId);
+  if (!folder) throw Object.assign(new Error('Selected folder is not inside Google Drive / BOOK STUDIO.'), { statusCode: 404 });
+  const files = await listAllChildren(folder.id);
+  return { rootFolder: root, bookFolder: folder, files };
+}
+async function downloadFile(fileId, maxBytes = 120 * 1024 * 1024) {
+  const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
+  const response = await driveFetch(url);
+  const declared = Number(response.headers.get('content-length') || 0);
+  if (declared > maxBytes) throw Object.assign(new Error('This Word file is larger than the import limit (120 MB).'), { statusCode: 413 });
+  const data = Buffer.from(await response.arrayBuffer());
+  if (data.length > maxBytes) throw Object.assign(new Error('This Word file is larger than the import limit (120 MB).'), { statusCode: 413 });
+  return data;
+}
+
 async function ensureFolder(name, parentId) {
   const parent = parentId || 'root';
   const found = await listChildren(parent, name, 'application/vnd.google-apps.folder');
@@ -183,10 +253,17 @@ async function ensureFolder(name, parentId) {
   });
   return response.json();
 }
-async function uploadBuffer(name, mimeType, data, parentId) {
+async function uploadBuffer(name, mimeType, data, parentId, preferredFileId = '') {
   const parent = parentId || 'root';
-  const found = await listChildren(parent, name);
-  const existing = found.find(f => f.mimeType !== 'application/vnd.google-apps.folder');
+  let existing = null;
+  if (preferredFileId) {
+    const children = await listAllChildren(parent);
+    existing = children.find(f => f.id === preferredFileId && f.mimeType !== 'application/vnd.google-apps.folder') || null;
+  }
+  if (!existing) {
+    const found = await listChildren(parent, name);
+    existing = found.find(f => f.mimeType !== 'application/vnd.google-apps.folder') || null;
+  }
   const fileId = existing?.id;
   const metadata = { name, mimeType, ...(fileId ? {} : { parents: [parent] }) };
   const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data);
@@ -219,21 +296,51 @@ async function uploadBuffer(name, mimeType, data, parentId) {
   }
   return response.json();
 }
-async function syncBook({ book, chapters, fullDocx, chapterDocx, mediaFiles = [] }) {
-  const root = await ensureFolder('BOOK STUDIO', 'root');
-  const bookFolder = await ensureFolder(book.title || 'Untitled Book', root.id);
+async function deleteManagedFile(fileId, parentId) {
+  if (!fileId) return false;
+  const children = await listAllChildren(parentId);
+  const item = children.find(file => file.id === fileId && file.mimeType !== 'application/vnd.google-apps.folder');
+  if (!item) return false;
+  await driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`, { method: 'DELETE' });
+  return true;
+}
+
+async function syncBook({ book, chapters, fullDocx, chapterDocx, mediaFiles = [], targetFolderId = '', completeFileId = '' }) {
+  let root;
+  let bookFolder;
+  if (targetFolderId) {
+    const checked = await getBookFolder(targetFolderId);
+    root = checked.rootFolder;
+    bookFolder = checked.bookFolder;
+    if (bookFolder.name !== (book.title || 'Untitled Book')) {
+      const renamed = await driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(bookFolder.id)}?fields=id,name,mimeType,webViewLink`, {
+        method: 'PATCH', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: book.title || 'Untitled Book' })
+      });
+      bookFolder = await renamed.json();
+    }
+  } else {
+    root = await ensureFolder('BOOK STUDIO', 'root');
+    bookFolder = await ensureFolder(book.title || 'Untitled Book', root.id);
+  }
   let uploaded = 0;
   const completeName = 'Complete Manuscript.docx';
-  const complete = await uploadBuffer(completeName, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', fullDocx, bookFolder.id);
+  const complete = await uploadBuffer(completeName, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', fullDocx, bookFolder.id, completeFileId);
   uploaded++;
   const results = [];
   for (let i = 0; i < chapters.length; i++) {
     const chapter = chapters[i];
     const number = String(i + 1).padStart(2, '0');
     const filename = `${number} - ${String(chapter.title || 'Chapter').replace(/[\\/:*?"<>|]/g, '-').slice(0, 100)}.docx`;
-    const file = await uploadBuffer(filename, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', await chapterDocx(chapter), bookFolder.id);
+    const file = await uploadBuffer(filename, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', await chapterDocx(chapter), bookFolder.id, chapter.sourceDriveFileId || '');
     uploaded++;
     results.push({ chapter: chapter.title, name: file.name, id: file.id });
+  }
+  const activeChapterIds = new Set(results.map(item => item.id).filter(Boolean));
+  const oldManagedIds = Array.isArray(book.driveSync?.chapterFileIds) ? book.driveSync.chapterFileIds : chapters.map(chapter => chapter.sourceDriveFileId).filter(Boolean);
+  let deletedStaleFiles = 0;
+  for (const oldId of oldManagedIds) {
+    if (!activeChapterIds.has(oldId) && await deleteManagedFile(oldId, bookFolder.id)) deletedStaleFiles++;
   }
   for (const media of mediaFiles) {
     if (!media?.name || !media?.data) continue;
@@ -241,9 +348,9 @@ async function syncBook({ book, chapters, fullDocx, chapterDocx, mediaFiles = []
     uploaded++;
   }
   return {
-    uploaded, rootFolder: { id: root.id, name: root.name },
+    uploaded, deletedStaleFiles, rootFolder: { id: root.id, name: root.name },
     bookFolder: { id: bookFolder.id, name: bookFolder.name, webViewLink: bookFolder.webViewLink || '' },
-    completeManuscript: complete.name, chapters: results
+    completeManuscript: complete.name, completeManuscriptId: complete.id, chapters: results
   };
 }
 async function disconnect() {
@@ -253,4 +360,4 @@ async function disconnect() {
   return publicSettings();
 }
 
-module.exports = { publicSettings, saveSettings, makeAuthorizationUrl, completeAuthorization, syncBook, disconnect, CONFIG_FILE };
+module.exports = { publicSettings, saveSettings, makeAuthorizationUrl, completeAuthorization, listBookFolders, getBookFolder, downloadFile, syncBook, disconnect, CONFIG_FILE };

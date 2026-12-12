@@ -102,7 +102,7 @@ The cutter uses FFmpeg arguments directly (no shell command interpolation). Prec
 
 BOOK STUDIO has a local Google OAuth 2.0 integration. Open **Drive** in the top bar or **Drive settings** inside Book settings, enter your OAuth Web application Client ID, Client Secret and redirect URI, then choose **Google account**. The default redirect URI is `http://127.0.0.1:8080/api/drive/oauth/callback` (adjust the port if the server uses another port). Google requires the redirect URI to exactly match an authorized URI on the OAuth client. Add that exact URI to the OAuth client in Google Cloud Console and enable the Google Drive API.
 
-The OAuth flow opens Google's account chooser (`select_account`) and requests `drive.file` plus OpenID email. It does not request your Google password. BOOK STUDIO stores the OAuth client secret and refresh token in a private config file under the Termux home directory (`~/.config/book-studio/google-drive.json`, mode 600), outside the shared book folder. It never returns the secret or tokens to the browser. The server binds to loopback by default; do not expose it to a network.
+The OAuth flow opens Google's account chooser (`select_account`) and requests full Google Drive access plus OpenID email, so it can discover and download older Word manuscripts and update the same Drive folder. It does not request your Google password. Google grants this OAuth scope at Drive-account level; BOOK STUDIO's built-in browser limits its listing to `Google Drive/BOOK STUDIO`, but the token itself is not folder-scoped. Existing connections made with the older `drive.file` permission must reconnect and approve the new permission before existing folders can be browsed. Google classifies `drive` as a restricted scope; depending on OAuth consent-screen publishing status, Google may show an unverified-app warning, require test-user enrollment, and require verification for production use. BOOK STUDIO stores the OAuth client secret and refresh token in a private config file under the Termux home directory (`~/.config/book-studio/google-drive.json`, mode 600), outside the shared book folder. It never returns the secret or tokens to the browser. The server binds to loopback by default; do not expose it to a network.
 
 Choose **Sync this book** in Book settings or **Sync current book** in Drive settings. The sync structure is:
 
@@ -200,3 +200,12 @@ book
 The launcher checks GitHub for fast-forward updates and then starts the server. Source code is stored under `~/BOOK-STUDIO`; book data stays in `/storage/emulated/0/BOOK_STUDIO/`. Never delete the latter when updating the application.
 
 See [GITHUB-TERMUX-SETUP.md](GITHUB-TERMUX-SETUP.md) for token permissions and full setup details.
+
+
+## Version 1.0.9 — restore existing Google Drive books
+
+- The library now lists Word manuscript folders already stored under `Google Drive/BOOK STUDIO`.
+- Select **Open from Drive** to download individual numbered DOCX sections into the local editor, retaining section text and embedded raster images supported by DOCX.
+- Imported books retain their original Drive folder and file IDs. Saving or syncing edits updates the same Drive folder and the original Word files instead of creating a second book folder.
+- Existing Google connections using the old `drive.file` scope must reconnect and approve full Drive read/write access. This OAuth scope is account-wide even though BOOK STUDIO only presents the `BOOK STUDIO` folder in its library browser.
+- Drive import reads DOCX files up to 120 MB each and 300 MB total per book; it does not import Google Docs, PDFs or other non-DOCX content as editable chapters.

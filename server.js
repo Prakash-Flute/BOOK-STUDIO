@@ -59,6 +59,106 @@ function contentDisposition(name) { return `attachment; filename="${String(name)
 async function ensureRoots(){ await fsp.mkdir(STORAGE_ROOT,{recursive:true}); }
 async function listBooks(){ const entries=await fsp.readdir(STORAGE_ROOT,{withFileTypes:true}); const out=[]; for(const e of entries){if(!e.isDirectory()||e.name.startsWith('_'))continue;const data=await readJSON(path.join(STORAGE_ROOT,e.name,'book.json'));if(data&&data.id===e.name){const chapters=Array.isArray(data.chapters)?data.chapters:[];out.push({...data,chapterCount:chapters.length,wordCount:Number(data.wordCount)||0});}} return out.sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||''))); }
 function defaultSettings(){ return {pageSize:'A5',fontFamily:'Georgia, serif',fontSize:11,lineHeight:1.65,marginTop:20,marginBottom:20,marginInside:20,marginOutside:17,alignment:'justify',chapterStart:'new-page',pageNumbers:'bottom-center',headerText:'',footerText:''}; }
+
+// Small, dependency-free DOCX reader for restoring the Word files BOOK STUDIO
+// previously synced to Drive. DOCX is a ZIP package using stored/deflate entries.
+function readZipEntries(buffer){
+ const min=Math.max(0,buffer.length-65557);let eocd=-1;
+ for(let i=buffer.length-22;i>=min;i--){if(buffer.readUInt32LE(i)===0x06054b50){eocd=i;break;}}
+ if(eocd<0)throw Object.assign(new Error('The selected file is not a valid Word DOCX package.'),{statusCode:422});
+ const total=buffer.readUInt16LE(eocd+10),centralSize=buffer.readUInt32LE(eocd+12),centralOffset=buffer.readUInt32LE(eocd+16);
+ if(total>10000||centralOffset+centralSize>buffer.length)throw Object.assign(new Error('The Word package directory is invalid or too large.'),{statusCode:422});
+ const entries=new Map();let offset=centralOffset,totalUncompressed=0;
+ for(let i=0;i<total;i++){
+  if(offset+46>buffer.length||buffer.readUInt32LE(offset)!==0x02014b50)throw Object.assign(new Error('The Word package has a damaged ZIP directory.'),{statusCode:422});
+  const flags=buffer.readUInt16LE(offset+8),method=buffer.readUInt16LE(offset+10),compressed=buffer.readUInt32LE(offset+20),uncompressed=buffer.readUInt32LE(offset+24),nameLen=buffer.readUInt16LE(offset+28),extraLen=buffer.readUInt16LE(offset+30),commentLen=buffer.readUInt16LE(offset+32),localOffset=buffer.readUInt32LE(offset+42);
+  const name=buffer.subarray(offset+46,offset+46+nameLen).toString('utf8').replace(/\\/g,'/');offset+=46+nameLen+extraLen+commentLen;
+  if(flags&1)throw Object.assign(new Error('Password-protected Word documents cannot be imported.'),{statusCode:422});
+  if(!name||name.startsWith('/')||name.split('/').includes('..'))continue;
+  if(!['word/document.xml','word/_rels/document.xml.rels','docProps/core.xml'].includes(name)&&!name.startsWith('word/media/'))continue;
+  totalUncompressed+=uncompressed;if(uncompressed>120*1024*1024||totalUncompressed>250*1024*1024)throw Object.assign(new Error('The expanded Word package exceeds the safe 250 MB import limit.'),{statusCode:413});
+  if(localOffset+30>buffer.length||buffer.readUInt32LE(localOffset)!==0x04034b50)throw Object.assign(new Error('A Word package entry is damaged.'),{statusCode:422});
+  const localName=buffer.readUInt16LE(localOffset+26),localExtra=buffer.readUInt16LE(localOffset+28),start=localOffset+30+localName+localExtra,end=start+compressed;
+  if(end>buffer.length)throw Object.assign(new Error('A Word package entry is truncated.'),{statusCode:422});
+  const packed=buffer.subarray(start,end);let data;
+  if(method===0)data=Buffer.from(packed);else if(method===8)data=zlib.inflateRawSync(packed);else continue;
+  if(data.length!==uncompressed)throw Object.assign(new Error('A Word package entry failed its size check.'),{statusCode:422});
+  entries.set(name,data);
+ }
+ return entries;
+}
+function decodeXml(value){return String(value||'').replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi,(m,k)=>{if(k==='amp')return '&';if(k==='lt')return '<';if(k==='gt')return '>';if(k==='quot')return '"';if(k==='apos')return "'";if(k[0]==='#'){const n=k[1].toLowerCase()==='x'?parseInt(k.slice(2),16):parseInt(k.slice(1),10);try{return Number.isFinite(n)?String.fromCodePoint(n):m;}catch{return '\uFFFD';}}return m;});}
+function xmlAttr(tag,name){const key=name.replace(':','\\:');const re=new RegExp(`(?:^|\\s)${key}\\s*=\\s*(["'])(.*?)\\1`,'i');return tag.match(re)?.[2]||'';}
+async function docxToChapter(buffer,{bookId,chapterId,sectionTitle}){
+ const entries=readZipEntries(buffer);const documentXml=entries.get('word/document.xml')?.toString('utf8');
+ if(!documentXml)throw Object.assign(new Error('The Word document does not contain a readable manuscript.'),{statusCode:422});
+ const relXml=entries.get('word/_rels/document.xml.rels')?.toString('utf8')||'';const relationships=new Map();
+ for(const match of relXml.matchAll(/<Relationship\b[^>]*>/gi)){
+  const tag=match[0],id=xmlAttr(tag,'Id'),target=xmlAttr(tag,'Target'),type=xmlAttr(tag,'Type');
+  if(id&&target&&/\/image$/i.test(type)){const resolved=path.posix.normalize(path.posix.join('word',target.replace(/^\//,'')));relationships.set(id,resolved);}
+ }
+ let imageNumber=0;const savedImages=[];
+ const paragraphs=[];let plainParagraphs=[];
+ const pMatches=[...documentXml.matchAll(/<w:p\b[\s\S]*?<\/w:p>/gi)];
+ for(const pMatch of pMatches){
+  const px=pMatch[0];const styleTag=px.match(/<w:pStyle\b[^>]*>/i)?.[0]||'';const style=xmlAttr(styleTag,'w:val');
+  const alignTag=px.match(/<w:jc\b[^>]*>/i)?.[0]||'';const align=xmlAttr(alignTag,'w:val');
+  let html='';let plain='';
+  const runs=[...px.matchAll(/<w:r\b[\s\S]*?<\/w:r>/gi)];
+  for(const runMatch of runs){
+   const rx=runMatch[0];let text=[...rx.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/gi)].map(x=>decodeXml(x[1])).join('');
+   if(/<w:tab\b/i.test(rx))text+='\t';if(/<w:br\b/i.test(rx))text+='\n';
+   if(text){plain+=text;let safe=escapeHTML(text).replace(/\n/g,'<br>');if(/<w:b(?:\s|\/|>)/i.test(rx))safe='<strong>'+safe+'</strong>';if(/<w:i(?:\s|\/|>)/i.test(rx))safe='<em>'+safe+'</em>';if(/<w:u\b/i.test(rx))safe='<u>'+safe+'</u>';html+=safe;}
+   const rid=rx.match(/r:embed\s*=\s*(["'])(.*?)\1/i)?.[2];
+   if(rid&&relationships.has(rid)){
+    const entryName=relationships.get(rid),asset=entries.get(entryName);
+    if(asset){const ext=path.extname(entryName).toLowerCase();const allowed=['.png','.jpg','.jpeg','.gif','.webp','.bmp','.tif','.tiff'];if(allowed.includes(ext)){imageNumber++;const imageName=safeName(`${chapterId}-image-${imageNumber}${ext}`,'image'+ext);await writeAtomic(mediaPath(bookId,imageName),asset);savedImages.push({name:imageName,entryName});html+=`<img src="/media/${bookId}/${encodeURIComponent(imageName)}" alt="Imported image" style="max-width:100%;height:auto">`;}}
+   }
+  }
+  plain=plain.replace(/\u0000/g,'');
+  if(!html.trim()&&/<w:br\b[^>]*w:type=["']page/i.test(px)){paragraphs.push('<hr class="page-break">');plainParagraphs.push('');continue;}
+  if(!html.trim())continue;
+  const tag=/heading1/i.test(style)?'h2':/heading2|heading3/i.test(style)?'h3':/title/i.test(style)?'h1':'p';
+  const alignCss=['center','right','left','both','justify'].includes(align)?` style="text-align:${align==='both'?'justify':align}"`:'';
+  paragraphs.push(`<${tag}${alignCss}>${html}</${tag}>`);plainParagraphs.push(plain);
+ }
+ let author='';const core=entries.get('docProps/core.xml')?.toString('utf8')||'';const authorMatch=core.match(/<dc:creator[^>]*>([\s\S]*?)<\/dc:creator>/i);if(authorMatch)author=decodeXml(authorMatch[1]).trim();
+ const titlePlain=String(sectionTitle||'').trim();if(plainParagraphs.length&&plainParagraphs[0].trim().toLowerCase()===titlePlain.toLowerCase()){plainParagraphs.shift();paragraphs.shift();}
+ return {html:paragraphs.join('')||'<p></p>',text:plainParagraphs.join('\n').trim(),author,savedImages};
+}
+function importedKind(title){const t=String(title||'').toLowerCase();if(/^(front cover|title page|copyright|disclaimer|dedication|preface|table of contents|contents|index|foreword|prologue)/.test(t))return 'front';if(/^(acknowledg|about the author|references|bibliography|last cover|back cover|epilogue|appendix)/.test(t))return 'back';return 'chapter';}
+async function importDriveBook(folderId){
+ const status=await drive.publicSettings();if(!status.connected)throw Object.assign(new Error('Connect your Google account first.'),{statusCode:401});if(!status.fullDriveAccess)throw Object.assign(new Error('Reconnect Google Drive and grant full Drive access before importing existing books.'),{statusCode:403});
+ const remote=await drive.getBookFolder(folderId);const existing=(await listBooks()).find(b=>b.driveSync?.folderId===folderId);if(existing)return {book:existing,alreadyImported:true};
+ const docxMime='application/vnd.openxmlformats-officedocument.wordprocessingml.document';const allDocx=remote.files.filter(f=>f.mimeType===docxMime||/\.docx$/i.test(f.name||''));
+ let selected=allDocx.filter(f=>/^\d+\s*-\s*.+\.docx$/i.test(f.name||''));
+ selected.sort((a,b)=>{const na=Number((a.name.match(/^(\d+)/)||[])[1]||0),nb=Number((b.name.match(/^(\d+)/)||[])[1]||0);return na-nb||a.name.localeCompare(b.name);});
+ if(!selected.length){const complete=allDocx.find(f=>/^Complete Manuscript\.docx$/i.test(f.name||''));if(complete)selected=[complete];}
+ if(!selected.length)throw Object.assign(new Error('This Drive folder has no DOCX manuscript files to import. Open the folder in Drive and check its Word files.'),{statusCode:422});
+ if(!selected.length){selected=allDocx.filter(f=>!/^Complete Manuscript\.docx$/i.test(f.name||'')).sort((a,b)=>String(a.name).localeCompare(String(b.name)));}
+ if(selected.length>300)throw Object.assign(new Error('This book has more than 300 Word sections; import has been stopped for safety.'),{statusCode:413});
+ const id=crypto.randomUUID(),title=safeName(remote.bookFolder.name,'Imported Book'),base=bookPath(id);
+ for(const dir of ['Chapters','Media','Notes','History','Exports'])await fsp.mkdir(path.join(base,dir),{recursive:true});
+ const book={id,title,author:'',description:'Imported from Google Drive',cover:null,frontCover:null,backCover:null,createdAt:now(),updatedAt:now(),settings:defaultSettings(),chapters:[],wordCount:0,version:1,driveSync:{email:status.email||'',folderId:remote.bookFolder.id,folderUrl:remote.bookFolder.webViewLink||'',completeFileId:remote.files.find(f=>/^Complete Manuscript\.docx$/i.test(f.name||''))?.id||'',chapterFileIds:selected.map(f=>f.id),source:'Google Drive',importedAt:now()}};
+ await writeAtomic(path.join(base,'book.json'),JSON.stringify(book,null,2));let totalBytes=0,totalWords=0;
+ try{
+  for(let index=0;index<selected.length;index++){
+   const file=selected[index];const isComplete=/^Complete Manuscript\.docx$/i.test(file.name||'');const name=file.name.replace(/^\d+\s*-\s*/,'').replace(/\.docx$/i,'');const sectionTitle=isComplete?'Manuscript':safeName(name||`Chapter ${index+1}`,`Chapter ${index+1}`);
+   const buffer=await drive.downloadFile(file.id);totalBytes+=buffer.length;if(totalBytes>300*1024*1024)throw Object.assign(new Error('This manuscript exceeds the 300 MB total import limit.'),{statusCode:413});
+   const cid=crypto.randomUUID();const parsed=await docxToChapter(buffer,{bookId:id,chapterId:cid,sectionTitle:isComplete?title:sectionTitle});
+   if(!book.author&&parsed.author)book.author=parsed.author;
+   const kind=selected.length===1&&/^Complete Manuscript/i.test(file.name)?'chapter':importedKind(sectionTitle);
+   const wordText=parsed.text||textFromHTML(parsed.html);const wordCount=wordText?wordText.split(/\s+/).filter(Boolean).length:0;totalWords+=wordCount;
+   const meta={id:cid,title:sectionTitle,kind,order:book.chapters.length,createdAt:now(),updatedAt:now(),wordCount,sourceDriveFileId:file.id,sourceDriveFileName:file.name};
+   const dir=chapterPath(id,cid);await fsp.mkdir(dir,{recursive:true});await writeAtomic(path.join(dir,'chapter.json'),JSON.stringify(meta,null,2));await writeAtomic(path.join(dir,'content.html'),parsed.html);await writeAtomic(path.join(dir,'content.txt'),wordText);book.chapters.push(meta);
+   if(kind==='front'&&/^Front Cover$/i.test(sectionTitle)){const img=parsed.savedImages?.[0];if(img){book.frontCover={name:img.name,url:`/media/${id}/${encodeURIComponent(img.name)}`};book.cover=book.frontCover;}}
+   if(kind==='back'&&/^Last Cover$/i.test(sectionTitle)){const img=parsed.savedImages?.[0];if(img)book.backCover={name:img.name,url:`/media/${id}/${encodeURIComponent(img.name)}`};}
+  }
+  if(!book.chapters.length)throw Object.assign(new Error('No readable Word sections were found.'),{statusCode:422});
+  const rank=c=>c.kind==='front'?0:c.kind==='back'?2:1;book.chapters.sort((a,b)=>rank(a)-rank(b)||a.order-b.order);book.chapters.forEach((c,i)=>{c.order=i;});book.wordCount=totalWords;
+  await saveBook(book);return {book,alreadyImported:false,importedFiles:selected.length};
+ }catch(error){await fsp.rm(base,{recursive:true,force:true});throw error;}
+}
 async function createBook(body){ const title=safeName(body.title,'Untitled Book'); const id=crypto.randomUUID(); const base=bookPath(id); await fsp.mkdir(path.join(base,'Chapters'),{recursive:true}); await fsp.mkdir(path.join(base,'Media'),{recursive:true}); await fsp.mkdir(path.join(base,'Notes'),{recursive:true}); await fsp.mkdir(path.join(base,'History'),{recursive:true}); await fsp.mkdir(path.join(base,'Exports'),{recursive:true});
  const book={id,title,author:String(body.author||'').trim().slice(0,160),description:String(body.description||'').slice(0,2000),cover:null,frontCover:null,backCover:null,createdAt:now(),updatedAt:now(),settings:defaultSettings(),chapters:[],wordCount:0,version:1};
  await writeAtomic(path.join(base,'book.json'),JSON.stringify(book,null,2));
@@ -245,8 +345,14 @@ function sendFile(res,file,name,contentType){const stream=fs.createReadStream(fi
 async function serveStatic(req,res,pathname){let rel=decodeURIComponent(pathname==='/'?'/index.html':pathname);if(rel.includes('\0'))return fail(res,400,'Invalid path');const file=path.resolve(PUBLIC_ROOT,'.'+rel);if(!inside(PUBLIC_ROOT,file))return fail(res,403,'Forbidden');const st=await fsp.stat(file).catch(()=>null);if(!st?.isFile())return fail(res,404,'Not found');res.writeHead(200,{'Content-Type':mime(file),'Content-Length':st.size,'Cache-Control':file.endsWith('.html')?'no-cache':'public, max-age=3600','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"});fs.createReadStream(file).pipe(res);}
 
 async function handler(req,res){try{if(['POST','PUT','PATCH','DELETE'].includes(req.method)&&req.headers.origin){const origin=new URL(req.headers.origin);const host=String(req.headers.host||'').toLowerCase();if(!['127.0.0.1','localhost','[::1]'].includes(origin.hostname)||origin.host.toLowerCase()!==host)return fail(res,403,'Cross-origin request blocked');}const url=new URL(req.url,`http://${HOST}:${PORT}`);const p=url.pathname;
- if(p==='/api/health'&&req.method==='GET'){return json(res,200,{ok:true,app:'BOOK STUDIO',version:'1.0.7',storageRoot:STORAGE_ROOT,drive:await drive.publicSettings(),ffmpeg:spawnSync(process.env.FFMPEG_PATH||'ffmpeg',['-version'],{stdio:'ignore'}).status===0,ffprobe:spawnSync(process.env.FFPROBE_PATH||'ffprobe',['-version'],{stdio:'ignore'}).status===0});}
+ if(p==='/api/health'&&req.method==='GET'){return json(res,200,{ok:true,app:'BOOK STUDIO',version:'1.0.9',storageRoot:STORAGE_ROOT,drive:await drive.publicSettings(),ffmpeg:spawnSync(process.env.FFMPEG_PATH||'ffmpeg',['-version'],{stdio:'ignore'}).status===0,ffprobe:spawnSync(process.env.FFPROBE_PATH||'ffprobe',['-version'],{stdio:'ignore'}).status===0});}
  if(p==='/api/drive/config'&&req.method==='GET')return json(res,200,await drive.publicSettings());
+ if(p==='/api/drive/books'&&req.method==='GET'){
+   const status=await drive.publicSettings();if(!status.connected)throw Object.assign(new Error('Connect a Google account first.'),{statusCode:401});if(!status.fullDriveAccess)throw Object.assign(new Error('Reconnect Google Drive and grant full Drive access to browse existing books.'),{statusCode:403});
+   const result=await drive.listBookFolders(),local=await listBooks();const imported=new Map(local.filter(b=>b.driveSync?.folderId).map(b=>[b.driveSync.folderId,b.id]));
+   return json(res,200,{...result,books:result.books.map(b=>({...b,localBookId:imported.get(b.id)||''}))});
+ }
+ const driveImportMatch=p.match(/^\/api\/drive\/books\/([a-zA-Z0-9_-]{8,80})\/import$/);if(driveImportMatch&&req.method==='POST')return json(res,200,await importDriveBook(driveImportMatch[1]));
  if(p==='/api/drive/config'&&req.method==='PUT'){const body=await readJSONBody(req);return json(res,200,await drive.saveSettings(body));}
  if(p==='/api/drive/auth/start'&&req.method==='POST')return json(res,200,{url:await drive.makeAuthorizationUrl()});
  if(p==='/api/drive/oauth/callback'&&req.method==='GET'){
@@ -292,8 +398,9 @@ async function handler(req,res){try{if(['POST','PUT','PATCH','DELETE'].includes(
      const file=mediaPath(id,cover.name);const st=await fsp.stat(file).catch(()=>null);
      if(st?.isFile())mediaFiles.push({name:cover.name,mimeType:mime(file),data:await fsp.readFile(file)});
    }
-   const result=await drive.syncBook({book,chapters,fullDocx:await compileBook(id,'docx'),chapterDocx:async chapter=>makeDocx(book.title,book.author||'',[{...chapter,title:chapter.title||'Chapter'}],{chapterOnly:true,sectionCoverName:chapter.title==='Front Cover'?book.frontCover?.name:chapter.title==='Last Cover'?book.backCover?.name:'',mediaAssets:await loadDocxMediaAssets(id,[chapter],book),settings:book.settings||{}}),mediaFiles});
-   book.driveSync={email:(await drive.publicSettings()).email||'',syncedAt:now(),folderId:result.bookFolder.id,folderUrl:result.bookFolder.webViewLink||'',uploaded:result.uploaded};
+   const result=await drive.syncBook({book,chapters,fullDocx:await compileBook(id,'docx'),chapterDocx:async chapter=>makeDocx(book.title,book.author||'',[{...chapter,title:chapter.title||'Chapter'}],{chapterOnly:true,sectionCoverName:chapter.title==='Front Cover'?book.frontCover?.name:chapter.title==='Last Cover'?book.backCover?.name:'',mediaAssets:await loadDocxMediaAssets(id,[chapter],book),settings:book.settings||{}}),mediaFiles,targetFolderId:book.driveSync?.folderId||'',completeFileId:book.driveSync?.completeFileId||''});
+   for(let i=0;i<book.chapters.length;i++){const uploaded=result.chapters[i];if(uploaded?.id){book.chapters[i].sourceDriveFileId=uploaded.id;book.chapters[i].sourceDriveFileName=uploaded.name;await writeAtomic(path.join(chapterPath(id,book.chapters[i].id),'chapter.json'),JSON.stringify(book.chapters[i],null,2));}}
+   book.driveSync={...(book.driveSync||{}),email:(await drive.publicSettings()).email||'',syncedAt:now(),folderId:result.bookFolder.id,folderUrl:result.bookFolder.webViewLink||'',uploaded:result.uploaded,completeFileId:result.completeManuscriptId,chapterFileIds:result.chapters.map(file=>file.id).filter(Boolean),source:'Google Drive'};
    await saveBook(book);
    return json(res,200,{ok:true,...result,syncedAt:book.driveSync.syncedAt});
  }
